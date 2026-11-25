@@ -8,10 +8,22 @@ from urllib.parse import quote_plus
 import httpx
 from bs4 import BeautifulSoup
 
-from pharmabot.exceptions import ScraperBlockedError
+from pharmabot.exceptions import IncompleteOffersError, ScraperBlockedError
 from pharmabot.services.scraping.base import BaseScraperProvider, ScrapedOffer
 
 logger = logging.getLogger(__name__)
+
+PACK_SIZE = re.compile(
+    r"(?<!\w)(\d+(?:[.,]\d+)?)[ -]*(ml|mg|mcg|g|kg|compresse|capsule|bustine)\b",
+    re.I,
+)
+
+
+def pack_sizes(name: str) -> set[tuple[Decimal, str]]:
+    return {
+        (Decimal(amount.replace(",", ".")), unit.lower())
+        for amount, unit in PACK_SIZE.findall(name)
+    }
 
 
 def clean_price(price_str: str) -> Decimal:
@@ -58,15 +70,13 @@ class PrezziFarmacoProvider(BaseScraperProvider):
         if not normalized_query:
             return []
 
-        # Determine URL: direct MINSAN if numeric/starts with digits, else cerca
-        is_minsan = bool(re.match(r"^\d+", normalized_query))
+        # Use a direct lookup for a nine-digit MINSAN.
+        minsan_match = re.match(r"^(\d{9})(?!\d)", normalized_query)
+        requested_minsan = minsan_match[1] if minsan_match else None
         response = None
 
-        if is_minsan:
-            # Extract leading digits or minsan code
-            minsan_match = re.match(r"^(\d+)", normalized_query)
-            minsan = minsan_match.group(1) if minsan_match else normalized_query
-            minsan_url = f"{self.base_url}/{minsan}"
+        if requested_minsan is not None:
+            minsan_url = f"{self.base_url}/{requested_minsan}"
             try:
                 response = self._client.get(minsan_url)
                 if response.status_code == 404:
@@ -117,7 +127,66 @@ class PrezziFarmacoProvider(BaseScraperProvider):
             )
             return []
 
-        return self._parse_html(response.text)
+        product_code = re.match(r"/(\d{9})(?:-|/|$)", response.url.path)
+        if requested_minsan is not None and (
+            product_code is None or product_code[1] != requested_minsan
+        ):
+            logger.warning(
+                "Could not verify MINSAN %s from PrezziFarmaco URL %s",
+                requested_minsan,
+                response.url,
+            )
+            return []
+
+        soup = BeautifulSoup(response.text, "html.parser")
+        requested_sizes = pack_sizes(normalized_query)
+        title = soup.find("h1")
+        if requested_sizes and (
+            title is None
+            or not requested_sizes <= pack_sizes(title.get_text(" ", strip=True))
+        ):
+            logger.warning("Could not verify the requested pack size for %r", query)
+            return []
+
+        offers = self._parse_html(response.text)
+        count = re.search(
+            r"Confronta\s+(\d+)\s+offerte", soup.get_text(" ", strip=True), re.I
+        )
+        expected = int(count.group(1)) if count else None
+        if product_code and soup.select_one("#loadMoreOfferts"):
+            code = product_code.group(1)
+            for page in range(2 if offers else 1, 101):
+                try:
+                    batch = self._client.get(
+                        f"{self.base_url}/ajax/offerts/{code}/{page}",
+                        params={"ord": "", "qty": 1},
+                    )
+                    if batch.status_code == 204:
+                        break
+                    batch.raise_for_status()
+                    new_offers = [
+                        offer
+                        for offer in self._parse_html(batch.text)
+                        if offer not in offers
+                    ]
+                    if not new_offers:
+                        raise IncompleteOffersError(
+                            f"PrezziFarmaco returned no new offers for {query!r} on page {page}"
+                        )
+                    offers.extend(new_offers)
+                except httpx.HTTPError as exc:
+                    raise IncompleteOffersError(
+                        f"Could not finish loading PrezziFarmaco offers for {query!r}: {exc}"
+                    ) from exc
+            else:
+                raise IncompleteOffersError(
+                    f"PrezziFarmaco pagination limit reached for {query!r}"
+                )
+        if expected is not None and len(offers) < expected:
+            raise IncompleteOffersError(
+                f"PrezziFarmaco returned {len(offers)} of {expected} advertised offers for {query!r}"
+            )
+        return offers
 
     def _search_product_by_text(
         self, query: str
@@ -141,7 +210,7 @@ class PrezziFarmacoProvider(BaseScraperProvider):
                     ],
                 }
             },
-            "size": 1,
+            "size": 20,
         }
         ndjson = (
             f"{json.dumps({'index': 'prodotti-index'})}\n{json.dumps(query_body)}\n"
@@ -156,13 +225,17 @@ class PrezziFarmacoProvider(BaseScraperProvider):
                 return None
             data = resp.json()
             hits = data.get("responses", [{}])[0].get("hits", {}).get("hits", [])
-            if not hits:
-                return None
-            src = hits[0].get("_source", {})
-            minsan = src.get("codice_ministeriale")
-            slug = src.get("slug")
-            if minsan:
-                return str(minsan), str(slug) if slug else None
+            requested_sizes = pack_sizes(query)
+            requested_code = re.match(r"^(\d{9})(?!\d)", query)
+            for hit in hits:
+                src = hit.get("_source", {})
+                minsan = src.get("codice_ministeriale")
+                slug = src.get("slug")
+                if not minsan or (requested_code and str(minsan) != requested_code[1]):
+                    continue
+                candidate_name = str(slug or "").replace("-", " ")
+                if requested_sizes <= pack_sizes(candidate_name):
+                    return str(minsan), str(slug) if slug else None
         except Exception as e:
             logger.warning(f"Error searching product by text '{query}': {e}")
         return None
@@ -276,8 +349,11 @@ class PrezziFarmacoProvider(BaseScraperProvider):
         """Extract free shipping threshold if mentioned (e.g. 'Gratis per ordini superiori a 59,00€')."""
         card_text = card.get_text()
         m = re.search(
-            r"Gratis per ordini superiori a\s*(\d+[\.,]\d{2})", card_text, re.I
+            r"Gratis per ordini (?:superiori a|a partire da|da)\s*"
+            r"(?:€\s*)*(\d+(?:[.,]\d{1,2})?)(?=\s*€|\s|,|\.|$)",
+            card_text,
+            re.I,
         )
         if m:
-            return clean_price(m.group(1))
+            return Decimal(m.group(1).replace(",", "."))
         return None

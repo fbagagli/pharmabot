@@ -124,27 +124,36 @@ def test_scrape_minsan_direct_success():
         assert offers[0].pharmacy_name == "Farmacia Alpha"
 
 
-def test_scrape_minsan_fallback_to_cerca():
-    provider = PrezziFarmacoProvider()
+@pytest.mark.parametrize(
+    ("redirect_to", "expected_offers"),
+    [
+        (None, 0),
+        ("/926876830-other-product", 0),
+        ("/925512636-neobianacid", 3),
+    ],
+)
+def test_scrape_minsan_fallback_requires_matching_product_page(
+    redirect_to: str | None, expected_offers: int
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/925512636":
+            return httpx.Response(404)
+        if request.url.path == "/ajax/searchkit/_msearch":
+            return httpx.Response(200, json={"responses": [{"hits": {"hits": []}}]})
+        if request.url.path == "/cerca":
+            assert request.url.params["query"] == "925512636"
+            if redirect_to is not None:
+                return httpx.Response(302, headers={"Location": redirect_to})
+        else:
+            assert request.url.path == redirect_to
+        return httpx.Response(200, text=SAMPLE_HTML)
 
-    res_404 = MagicMock(spec=httpx.Response)
-    res_404.status_code = 404
-    res_404.url = httpx.URL("https://www.prezzifarmaco.it/925512636")
+    with httpx.Client(
+        transport=httpx.MockTransport(respond), follow_redirects=True
+    ) as client:
+        offers = PrezziFarmacoProvider(client=client).scrape("925512636")
 
-    res_cerca = MagicMock(spec=httpx.Response)
-    res_cerca.status_code = 200
-    res_cerca.url = httpx.URL("https://www.prezzifarmaco.it/cerca?query=925512636")
-    res_cerca.text = SAMPLE_HTML
-
-    with patch.object(
-        provider._client, "get", side_effect=[res_404, res_cerca]
-    ) as mock_get:
-        offers = provider.scrape("925512636")
-
-        assert mock_get.call_count == 2
-        mock_get.assert_any_call("https://www.prezzifarmaco.it/925512636")
-        mock_get.assert_any_call("https://www.prezzifarmaco.it/cerca?query=925512636")
-        assert len(offers) == 3
+    assert len(offers) == expected_offers
 
 
 def test_scrape_name_query_resolved():
@@ -239,7 +248,10 @@ def test_scrape_empty_results_404():
     )
     res_empty_cerca.text = "<html><body>No products found</body></html>"
 
-    with patch.object(provider._client, "get", side_effect=[res_404, res_empty_cerca]):
+    with (
+        patch.object(provider, "_search_product_by_text", return_value=None),
+        patch.object(provider._client, "get", side_effect=[res_404, res_empty_cerca]),
+    ):
         offers = provider.scrape("999999999")
         assert offers == []
 
@@ -337,3 +349,81 @@ def test_register_custom_provider():
     offers = provider.scrape("test")
     assert len(offers) == 1
     assert offers[0].pharmacy_name == "Dummy Pharm"
+
+
+def test_scrape_loads_more_offers_until_endpoint_returns_no_content() -> None:
+    requests: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == "/925512636":
+            return httpx.Response(
+                200, text=SAMPLE_HTML + '<button id="loadMoreOfferts"></button>'
+            )
+        if request.url.path.endswith("/2"):
+            assert request.url.params["qty"] == "1"
+            return httpx.Response(
+                200, text=SAMPLE_HTML.replace("Farmacia Alpha", "Farmacia Delta")
+            )
+        return httpx.Response(204)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        offers = PrezziFarmacoProvider(client=client).scrape("925512636")
+
+    assert len(offers) == 4
+    assert requests == [
+        "/925512636",
+        "/ajax/offerts/925512636/2",
+        "/ajax/offerts/925512636/3",
+    ]
+
+
+def test_name_search_skips_wrong_pack_and_checks_product_page() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                json={
+                    "responses": [
+                        {
+                            "hits": {
+                                "hits": [
+                                    {
+                                        "_source": {
+                                            "codice_ministeriale": "934131463",
+                                            "slug": "laris-ultra-50-ml",
+                                        }
+                                    },
+                                    {
+                                        "_source": {
+                                            "codice_ministeriale": "908604147",
+                                            "slug": "laris-crema-75-ml",
+                                        }
+                                    },
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        assert request.url.path == "/908604147-laris-crema-75-ml"
+        return httpx.Response(200, text="<h1>Laris Crema 75 ml</h1>" + SAMPLE_HTML)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert len(PrezziFarmacoProvider(client=client).scrape("Laris crema 75ml")) == 3
+
+
+@pytest.mark.parametrize(
+    ("shipping_text", "threshold"),
+    [
+        ("Gratis per ordini da €65, altrimenti €5.", "65"),
+        ("Gratis per ordini a partire da 60,00 €", "60.00"),
+        ("Gratis per ordini superiori a 49,9 €", "49.9"),
+        ("Gratis per ordini da € €18.99 Per ordini di importo inferiore", "18.99"),
+    ],
+)
+def test_parse_shipping_threshold_formats(shipping_text: str, threshold: str) -> None:
+    html = SAMPLE_HTML.replace("Gratis per ordini superiori a 49,90 €", shipping_text)
+    first_offer = PrezziFarmacoProvider()._parse_html(html)[0]
+    assert first_offer.shipping_price == Decimal("4.90")
+    assert first_offer.free_shipping_over == Decimal(threshold)

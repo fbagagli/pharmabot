@@ -1,3 +1,6 @@
+import httpx
+import pytest
+
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -6,6 +9,7 @@ from sqlmodel import Session, select
 from pharmabot.models import BasketItem, Offer, Pharmacy, ProductCatalog
 from pharmabot.services.scraper import clear_database, scrape_basket
 from pharmabot.services.scraping.base import ScrapedOffer
+from pharmabot.services.scraping.providers.prezzifarmaco import PrezziFarmacoProvider
 
 
 def test_scrape_basket_logic(session: Session):
@@ -202,3 +206,40 @@ def test_clear_database(session: Session):
 
     assert len(session.exec(select(Offer)).all()) == 0
     assert len(session.exec(select(Pharmacy)).all()) == 0
+
+
+@pytest.mark.parametrize("last_status", [204, 403, 503])
+def test_full_refresh_preserves_saved_offers_when_pagination_is_incomplete(
+    session: Session, last_status: int
+) -> None:
+    product = ProductCatalog(minsan="925512636", name="Test Product")
+    pharmacy = Pharmacy(name="Saved Pharmacy")
+    session.add_all([product, pharmacy])
+    session.flush()
+    session.add(BasketItem(product_id=product.id))
+    session.add(Offer(product=product, pharmacy=pharmacy, price=Decimal("7.50")))
+    session.commit()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/925512636":
+            return httpx.Response(
+                200,
+                text='<h2>Confronta 2 offerte</h2><button id="loadMoreOfferts"></button>'
+                '<div class="productCard"><span class="price">8,50 €</span>'
+                '<a href="/scheda-negozio/another" aria-label="Another Pharmacy"></a></div>',
+            )
+        assert request.url.path == "/ajax/offerts/925512636/2"
+        return httpx.Response(last_status)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(respond)) as client,
+        patch(
+            "pharmabot.services.scraper.get_scraper_provider",
+            return_value=PrezziFarmacoProvider(client=client),
+        ),
+    ):
+        assert scrape_basket(session, incremental=False) == []
+
+    [saved] = session.exec(select(Offer)).all()
+    assert saved.pharmacy.name == "Saved Pharmacy"
+    assert saved.price == Decimal("7.50")

@@ -21,3 +21,7 @@ class ScraperBlockedError(PharmaBotError):
     """Raised when scraping is blocked by captcha or rate-limiting."""
 
     pass
+
+
+class IncompleteOffersError(PharmaBotError):
+    """Raised when a provider cannot finish collecting a product's offers."""
