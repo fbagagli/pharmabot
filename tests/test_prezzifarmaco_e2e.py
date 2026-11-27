@@ -16,7 +16,8 @@ def test_prezzifarmaco_e2e_single_product():
         assert isinstance(offer, dict)
         assert "pharmacy" in offer and bool(offer["pharmacy"].strip())
         assert offer["price"] > 0
-        assert offer["shipping_price"] >= 0
+        if offer["shipping_price"] is not None:
+            assert offer["shipping_price"] >= 0
         if offer.get("free_shipping_over") is not None:
             assert offer["free_shipping_over"] >= 0
 
@@ -31,7 +32,8 @@ def test_prezzifarmaco_e2e_single_product_by_name():
         assert isinstance(offer, dict)
         assert "pharmacy" in offer and bool(offer["pharmacy"].strip())
         assert offer["price"] > 0
-        assert offer["shipping_price"] >= 0
+        if offer["shipping_price"] is not None:
+            assert offer["shipping_price"] >= 0
 
 
 @pytest.mark.e2e
@@ -80,7 +82,8 @@ def test_prezzifarmaco_e2e_basket_and_incremental(session: Session):
         assert offer.price > Decimal("0.00")
         assert offer.pharmacy is not None
         assert bool(offer.pharmacy.name and offer.pharmacy.name.strip())
-        assert offer.pharmacy.base_shipping_cost >= Decimal("0.00")
+        if offer.pharmacy.base_shipping_cost is not None:
+            assert offer.pharmacy.base_shipping_cost >= Decimal("0.00")
         if offer.pharmacy.free_shipping_threshold is not None:
             assert offer.pharmacy.free_shipping_threshold >= Decimal("0.00")
 

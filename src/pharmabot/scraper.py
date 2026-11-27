@@ -5,6 +5,7 @@ import typer
 from typing_extensions import Annotated
 
 from pharmabot import database
+from pharmabot.shipping_display import shipping_text, threshold_text
 from pharmabot.services import scraper as scraper_service
 
 app = typer.Typer()
@@ -31,20 +32,22 @@ def scrape_product(
     table.add_column("#", justify="right", style="cyan")
     table.add_column("Pharmacy", style="magenta")
     table.add_column("Price", justify="right", style="green")
-    table.add_column("Shipping", justify="right", style="blue")
-    table.add_column("Free Shipping Over", justify="right", style="yellow")
+    table.add_column("Base Shipping", justify="right", style="blue")
+    table.add_column("Free Shipping", justify="right", style="yellow")
 
     for idx, offer in enumerate(offers, start=1):
-        free_shipping = (
-            f"{offer['free_shipping_over']:.2f} €"
-            if offer.get("free_shipping_over") is not None
-            else "-"
+        free_shipping = threshold_text(
+            offer.get("free_shipping_over"), offer.get("free_shipping_strict")
         )
         table.add_row(
             str(idx),
             offer["pharmacy"],
             f"{offer['price']:.2f} €",
-            f"{offer['shipping_price']:.2f} €",
+            shipping_text(
+                offer.get("shipping_price"),
+                offer.get("shipping_conflict", False),
+                currency_first=False,
+            ),
             free_shipping,
         )
 
@@ -133,15 +136,25 @@ def list_offers(
         table.add_column("Product", style="cyan")
         table.add_column("Pharmacy", style="magenta")
         table.add_column("Price", justify="right", style="green")
-        table.add_column("Shipping", justify="right", style="blue")
+        table.add_column("Base Shipping", justify="right", style="blue")
+
+        table.add_column("Free Shipping", justify="right", style="yellow")
 
         for offer in offers:
-            shipping_cost = f"{offer.pharmacy.base_shipping_cost:.2f} €"
+            shipping_cost = shipping_text(
+                offer.pharmacy.base_shipping_cost,
+                offer.pharmacy.shipping_conflict,
+                currency_first=False,
+            )
             table.add_row(
                 offer.product.name,
                 offer.pharmacy.name,
                 f"{offer.price:.2f} €",
                 shipping_cost,
+                threshold_text(
+                    offer.pharmacy.free_shipping_threshold,
+                    offer.pharmacy.free_shipping_strict,
+                ),
             )
 
         console.print(table)
@@ -170,11 +183,13 @@ def list_pharmacies(
         table.add_column("Free Shipping Threshold", justify="right", style="yellow")
 
         for pharmacy in pharmacies:
-            base_shipping = f"{pharmacy.base_shipping_cost:.2f} €"
-            free_shipping = (
-                f"{pharmacy.free_shipping_threshold:.2f} €"
-                if pharmacy.free_shipping_threshold is not None
-                else "N/A"
+            base_shipping = shipping_text(
+                pharmacy.base_shipping_cost,
+                pharmacy.shipping_conflict,
+                currency_first=False,
+            )
+            free_shipping = threshold_text(
+                pharmacy.free_shipping_threshold, pharmacy.free_shipping_strict
             )
 
             table.add_row(

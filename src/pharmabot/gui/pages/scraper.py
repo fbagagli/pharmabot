@@ -2,6 +2,7 @@ from nicegui import run, ui
 from rich.console import Console
 
 from pharmabot import database
+from pharmabot.shipping_display import shipping_text, threshold_text
 from pharmabot.services import scraper as scraper_service
 
 
@@ -78,16 +79,31 @@ def render():
                                         },
                                         {
                                             "name": "shipping",
-                                            "label": "Shipping",
+                                            "label": "Base Shipping",
                                             "field": "shipping_price",
                                         },
                                         {
                                             "name": "free_over",
-                                            "label": "Free Shipping Over",
+                                            "label": "Free Shipping",
                                             "field": "free_shipping_over",
                                         },
                                     ],
-                                    rows=offers,
+                                    rows=[
+                                        {
+                                            "pharmacy": offer["pharmacy"],
+                                            "price": f"{offer['price']:.2f} €",
+                                            "shipping_price": shipping_text(
+                                                offer.get("shipping_price"),
+                                                offer.get("shipping_conflict", False),
+                                                currency_first=False,
+                                            ),
+                                            "free_shipping_over": threshold_text(
+                                                offer.get("free_shipping_over"),
+                                                offer.get("free_shipping_strict"),
+                                            ),
+                                        }
+                                        for offer in offers
+                                    ],
                                 ).classes("w-full")
                         else:
                             ui.notify("No offers found.", type="warning")
@@ -196,7 +212,15 @@ def render():
                             "product": offer.product.name,
                             "pharmacy": offer.pharmacy.name,
                             "price": f"{offer.price:.2f} €",
-                            "shipping": f"{offer.pharmacy.base_shipping_cost:.2f} €",
+                            "shipping": shipping_text(
+                                offer.pharmacy.base_shipping_cost,
+                                offer.pharmacy.shipping_conflict,
+                                currency_first=False,
+                            ),
+                            "free_shipping": threshold_text(
+                                offer.pharmacy.free_shipping_threshold,
+                                offer.pharmacy.free_shipping_strict,
+                            ),
                         }
                     )
 
@@ -222,9 +246,14 @@ def render():
                         },
                         {
                             "name": "shipping",
-                            "label": "Shipping",
+                            "label": "Base Shipping",
                             "field": "shipping",
                             "sortable": True,
+                        },
+                        {
+                            "name": "free_shipping",
+                            "label": "Free Shipping",
+                            "field": "free_shipping",
                         },
                     ],
                     rows=rows,
@@ -243,16 +272,18 @@ def render():
 
                 rows = []
                 for p in pharmacies:
-                    free_ship = (
-                        f"{p.free_shipping_threshold:.2f} €"
-                        if p.free_shipping_threshold is not None
-                        else "N/A"
+                    free_ship = threshold_text(
+                        p.free_shipping_threshold, p.free_shipping_strict
                     )
                     rows.append(
                         {
                             "id": p.id,
                             "name": p.name,
-                            "base_shipping": f"{p.base_shipping_cost:.2f} €",
+                            "base_shipping": shipping_text(
+                                p.base_shipping_cost,
+                                p.shipping_conflict,
+                                currency_first=False,
+                            ),
                             "free_shipping": free_ship,
                         }
                     )

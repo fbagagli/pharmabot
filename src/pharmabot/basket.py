@@ -4,6 +4,13 @@ from rich.table import Table
 from typing_extensions import Annotated
 
 from pharmabot import database
+from pharmabot.shipping_display import (
+    order_total_text,
+    shipping_policy_text,
+    shipping_text,
+    solution_summary,
+    solution_total_text,
+)
 from pharmabot.services import basket as basket_service
 
 app = typer.Typer()
@@ -129,21 +136,19 @@ def optimize_basket(
             console.print("No solutions found that cover all items.")
             return
 
-        # Group by order count
+        console.print(solution_summary(winners), markup=False)
         grouped = {}
-        for sol in winners:
-            k = sol.order_count
-            if k not in grouped:
-                grouped[k] = []
-            grouped[k].append(sol)
+        for solution in winners:
+            key = (not solution.is_verified, solution.order_count)
+            grouped.setdefault(key, []).append(solution)
 
-        for k in sorted(grouped.keys()):
-            console.print(
-                f"\n[bold cyan]Solutions with {k} Order{'s' if k > 1 else ''}[/bold cyan]"
-            )
-            solutions = grouped[k]
+        for (unverified, k), solutions in sorted(grouped.items()):
+            heading = f"Solutions with {k} Order{'s' if k > 1 else ''}"
+            if unverified:
+                heading = f"Da verificare · {heading}"
+            console.print(f"\n[bold cyan]{heading}[/bold cyan]")
 
-            if k == 1:
+            if k == 1 and not unverified:
                 table = Table(show_header=True, header_style="bold magenta")
                 table.add_column("Pharmacy", style="green")
                 table.add_column("Items Price", justify="right")
@@ -154,17 +159,11 @@ def optimize_basket(
                 for sol in solutions:
                     order = sol.orders[0]
                     items_cost = f"€ {order.items_cost:.2f}"
-                    actual_shipping = f"€ {order.shipping_cost:.2f}"
-                    total_cost = f"€ {sol.total_cost:.2f}"
-
-                    threshold = order.pharmacy.free_shipping_threshold
-                    t_str = (
-                        f"Free > €{threshold:.2f}"
-                        if threshold is not None
-                        else "No free ship"
+                    actual_shipping = shipping_text(
+                        order.shipping_cost, order.pharmacy.shipping_conflict
                     )
-                    base_s = f"Base: €{order.pharmacy.base_shipping_cost:.2f}"
-                    details = f"{base_s}, {t_str}"
+                    total_cost = order_total_text(order)
+                    details = shipping_policy_text(order.pharmacy)
 
                     table.add_row(
                         order.pharmacy.name,
@@ -177,7 +176,7 @@ def optimize_basket(
             else:
                 for idx, sol in enumerate(solutions, 1):
                     console.print(
-                        f"\n[bold]Option {idx} (Total: € {sol.total_cost:.2f})[/bold]"
+                        f"\n[bold]Option {idx} ({solution_total_text(sol)})[/bold]"
                     )
                     t = Table(show_header=True, header_style="yellow")
                     t.add_column("Pharmacy", style="green")
@@ -201,7 +200,9 @@ def optimize_basket(
                             order.pharmacy.name,
                             items_str,
                             f"€ {order.items_cost:.2f}",
-                            f"€ {order.shipping_cost:.2f}",
-                            f"€ {order.total_cost:.2f}",
+                            shipping_text(
+                                order.shipping_cost, order.pharmacy.shipping_conflict
+                            ),
+                            order_total_text(order),
                         )
                     console.print(t)

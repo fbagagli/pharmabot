@@ -9,19 +9,19 @@ from pharmabot.exceptions import ScraperBlockedError
 class ScrapedOffer:
     pharmacy_name: str
     price: Decimal
-    shipping_price: Decimal
+    shipping_price: Optional[Decimal] = None
     free_shipping_over: Optional[Decimal] = None
+    shipping_conflict: bool = False
+    free_shipping_strict: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "pharmacy": self.pharmacy_name,
-            "price": float(self.price),
-            "shipping_price": float(self.shipping_price),
-            "free_shipping_over": (
-                float(self.free_shipping_over)
-                if self.free_shipping_over is not None
-                else None
-            ),
+            "price": self.price,
+            "shipping_price": self.shipping_price,
+            "free_shipping_over": self.free_shipping_over,
+            "free_shipping_strict": self.free_shipping_strict,
+            "shipping_conflict": self.shipping_conflict,
         }
 
 

@@ -6,7 +6,7 @@ from typing import Optional
 from urllib.parse import quote_plus
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from pharmabot.exceptions import IncompleteOffersError, ScraperBlockedError
 from pharmabot.services.scraping.base import BaseScraperProvider, ScrapedOffer
@@ -15,6 +15,27 @@ logger = logging.getLogger(__name__)
 
 PACK_SIZE = re.compile(
     r"(?<!\w)(\d+(?:[.,]\d+)?)[ -]*(ml|mg|mcg|g|kg|compresse|capsule|bustine)\b",
+    re.I,
+)
+
+
+SHIPPING_AMOUNT = r"\d{1,3}(?:[.,]\d{1,2})?"
+CURRENCY = r"(?:€|euro)"
+SHIPPING_COST = re.compile(
+    rf"(?:spedizion[ei]\s*:?\s*(?:{CURRENCY}\s*)?({SHIPPING_AMOUNT})\s*(?:{CURRENCY})?"
+    rf"|\+\s*({SHIPPING_AMOUNT})\s*{CURRENCY}\s*di spedizion[ei])[.!]?",
+    re.I,
+)
+FREE_SHIPPING = re.compile(r"spedizion[ei] (?:gratis|gratuit[ae])[.!]?", re.I)
+FREE_THRESHOLD_PREFIX = (
+    r"(?:gratis|spedizion[ei] (?:sono )?(?:gratis|gratuit[ae]))(?: per ordini)? "
+    r"(?P<comparator>superiori (?:ai?|i)|a partire da|da|sopra|oltre)\b"
+)
+FREE_THRESHOLD = re.compile(
+    rf"{FREE_THRESHOLD_PREFIX}\s*"
+    r"(?P<currency>(?:€\s*)+)?"
+    r"(?P<amount>\d{1,4}(?:[.,]\d{1,2})?)(?![\d.,]\d|[\d%])"
+    rf"(?(currency)(?=\s|€|[.,]|$)|\s*{CURRENCY}(?!\w))",
     re.I,
 )
 
@@ -260,11 +281,9 @@ class PrezziFarmacoProvider(BaseScraperProvider):
             if price is None:
                 continue
 
-            # 3. Shipping Cost
-            shipping_price = self._extract_shipping_price(card)
-
-            # 4. Free Shipping Threshold
-            free_shipping_over = self._extract_free_shipping_threshold(card)
+            shipping_price, free_shipping_over, strict, conflict = (
+                self._extract_shipping_policy(card)
+            )
 
             offers.append(
                 ScrapedOffer(
@@ -272,6 +291,8 @@ class PrezziFarmacoProvider(BaseScraperProvider):
                     price=price,
                     shipping_price=shipping_price,
                     free_shipping_over=free_shipping_over,
+                    free_shipping_strict=strict,
+                    shipping_conflict=conflict,
                 )
             )
 
@@ -325,35 +346,52 @@ class PrezziFarmacoProvider(BaseScraperProvider):
 
         return None
 
-    def _extract_shipping_price(self, card) -> Decimal:
-        """Extract shipping price from card. Defaults to Decimal('0.00')."""
-        ship_el = card.find(class_=re.compile(r"sendpricetip", re.I))
-        if not ship_el:
-            ship_el = card.find(
-                lambda el: el.name in ["span", "div", "p"]
-                and "spedizion" in el.get_text().lower()
-                and "superiori" not in el.get_text().lower()
+    def _extract_shipping_policy(
+        self, card: Tag
+    ) -> tuple[Optional[Decimal], Optional[Decimal], bool, bool]:
+        """Read explicit rates and minimums without treating badges as policy text."""
+        card_text = " ".join(card.get_text(" ", strip=True).split())
+        thresholds = {
+            (
+                Decimal(match["amount"].replace(",", ".")),
+                match["comparator"].lower() not in {"da", "a partire da"},
             )
-
-        if ship_el:
-            stext = ship_el.get_text(strip=True).lower()
-            if "gratis" in stext or "gratuita" in stext:
-                return Decimal("0.00")
-            m = re.search(r"(\d+[\.,]\d{2})", stext)
-            if m:
-                return clean_price(m.group(1))
-
-        return Decimal("0.00")
-
-    def _extract_free_shipping_threshold(self, card) -> Optional[Decimal]:
-        """Extract free shipping threshold if mentioned (e.g. 'Gratis per ordini superiori a 59,00€')."""
-        card_text = card.get_text()
-        m = re.search(
-            r"Gratis per ordini (?:superiori a|a partire da|da)\s*"
-            r"(?:€\s*)*(\d+(?:[.,]\d{1,2})?)(?=\s*€|\s|,|\.|$)",
-            card_text,
-            re.I,
+            for match in FREE_THRESHOLD.finditer(card_text)
+        }
+        rates: set[Decimal] = set()
+        has_conditions = bool(re.search(FREE_THRESHOLD_PREFIX, card_text, re.I))
+        has_conditions |= bool(
+            re.search(
+                r"spedizion[ei] (?:gratis|gratuit[ae])\s+(?:solo|se|per|con|su|a|in|dopo|sopra|oltre)\b",
+                card_text,
+                re.I,
+            )
         )
-        if m:
-            return Decimal(m.group(1).replace(",", "."))
-        return None
+        for element in card.find_all(["span", "div", "p"]):
+            text = " ".join(element.get_text(" ", strip=True).split())
+            free_badge = FREE_SHIPPING.fullmatch(text)
+            paid_badge = SHIPPING_COST.fullmatch(text)
+            if not (free_badge or paid_badge) and {"text-muted", "small"}.issubset(
+                element.get("class", [])
+            ):
+                has_conditions |= bool(
+                    re.search(r"spedizion|gratuit|gratis|ordine minimo", text, re.I)
+                )
+            if free_badge:
+                paragraph = element.find_parent("p")
+                if paragraph is None or FREE_SHIPPING.fullmatch(
+                    " ".join(paragraph.stripped_strings)
+                ):
+                    rates.add(Decimal(0))
+            elif paid_badge:
+                rates.add(Decimal((paid_badge[1] or paid_badge[2]).replace(",", ".")))
+
+        if thresholds or has_conditions:
+            # A free badge can describe this offer at its displayed product price.
+            # It does not establish a rate for orders below the minimum.
+            rates.discard(Decimal(0))
+
+        if len(rates) > 1 or len(thresholds) > 1:
+            return None, None, False, True
+        threshold, strict = next(iter(thresholds), (None, False))
+        return next(iter(rates), None), threshold, strict, False

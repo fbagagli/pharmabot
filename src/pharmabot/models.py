@@ -21,12 +21,30 @@ class ProductCatalog(SQLModel, table=True):
 class Pharmacy(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(unique=True)
-    base_shipping_cost: Decimal = Field(default=0, max_digits=5, decimal_places=2)
+    base_shipping_cost: Optional[Decimal] = Field(
+        default=None, max_digits=5, decimal_places=2
+    )
     free_shipping_threshold: Optional[Decimal] = Field(
         default=None, max_digits=6, decimal_places=2
     )
+    free_shipping_strict: Optional[bool] = Field(default=False)
+    shipping_conflict: bool = Field(default=False)
 
     offers: List["Offer"] = Relationship(back_populates="pharmacy")
+
+    def shipping_for(self, subtotal: Decimal) -> Optional[Decimal]:
+        if self.shipping_conflict:
+            return None
+        threshold = self.free_shipping_threshold
+        if threshold is not None:
+            if subtotal > threshold:
+                return Decimal(0)
+            if subtotal == threshold:
+                if self.free_shipping_strict is None:
+                    return None
+                if not self.free_shipping_strict:
+                    return Decimal(0)
+        return self.base_shipping_cost
 
 
 class BasketItem(SQLModel, table=True):

@@ -5,6 +5,13 @@ from nicegui import run, ui
 from pharmabot import database
 from pharmabot.services import basket as basket_service
 from pharmabot.services.price_optimizer import Solution
+from pharmabot.shipping_display import (
+    order_total_text,
+    shipping_policy_text,
+    shipping_text,
+    solution_summary,
+    solution_total_text,
+)
 
 # Configure logger
 logger = logging.getLogger(__name__)
@@ -12,28 +19,24 @@ logger = logging.getLogger(__name__)
 
 def format_solution_text(solutions: List[Solution]) -> str:
     """Formats the solutions into a string for saving."""
-    output = []
-
-    # Group by order count
-    grouped = {}
-    for sol in solutions:
-        k = sol.order_count
-        if k not in grouped:
-            grouped[k] = []
-        grouped[k].append(sol)
-
-    for k in sorted(grouped.keys()):
-        output.append(f"--- Solutions with {k} Order{'s' if k > 1 else ''} ---\n")
-
-        for idx, sol in enumerate(grouped[k], 1):
-            output.append(f"Option {idx} (Total: € {sol.total_cost:.2f})")
+    output = [solution_summary(solutions)] if solutions else []
+    for heading, group in _solution_groups(solutions).items():
+        output.append(f"--- {heading} ---\n")
+        for idx, sol in enumerate(group, 1):
+            output.append(f"Option {idx} ({solution_total_text(sol)})")
             for order in sol.orders:
                 output.append(f"  Pharmacy: {order.pharmacy.name}")
                 output.append(f"  Items Cost: € {order.items_cost:.2f}")
-                output.append(f"  Shipping: € {order.shipping_cost:.2f}")
-                if order.pharmacy.free_shipping_threshold:
+                shipping = shipping_text(
+                    order.shipping_cost, order.pharmacy.shipping_conflict
+                )
+                output.append(f"  Shipping: {shipping}")
+                if order.pharmacy.free_shipping_threshold is not None:
+                    strict = " (oltre)" if order.pharmacy.free_shipping_strict else ""
+                    if order.pharmacy.free_shipping_strict is None:
+                        strict = " (a parità da verificare)"
                     output.append(
-                        f"  (Free shipping threshold: € {order.pharmacy.free_shipping_threshold:.2f})"
+                        f"  (Free shipping threshold: € {order.pharmacy.free_shipping_threshold:.2f}{strict})"
                     )
                 output.append("  Items:")
                 for match in order.items:
@@ -174,38 +177,43 @@ def render() -> None:
     optimize_btn.on("click", run_optimization)
 
 
+def _solution_groups(solutions: List[Solution]) -> dict[str, list[Solution]]:
+    grouped: dict[tuple[bool, int], list[Solution]] = {}
+    for solution in solutions:
+        key = (not solution.is_verified, solution.order_count)
+        grouped.setdefault(key, []).append(solution)
+
+    sections = {}
+    for (unverified, k), group in sorted(grouped.items()):
+        heading = f"Solutions with {k} Order{'s' if k > 1 else ''}"
+        if unverified:
+            heading = f"Da verificare · {heading}"
+        sections[heading] = group
+    return sections
+
+
 def display_results(
-    container: ui.column, solutions: List[Solution], product_names: dict
-):
-    """Helper to render the solutions in the container."""
-
-    # Group by order count
-    grouped = {}
-    for sol in solutions:
-        k = sol.order_count
-        if k not in grouped:
-            grouped[k] = []
-        grouped[k].append(sol)
-
+    container: ui.column, solutions: List[Solution], product_names: dict[int, str]
+) -> None:
+    """Render the solutions in the container."""
     with container:
-        for k in sorted(grouped.keys()):
+        if solutions:
+            ui.label(solution_summary(solutions)).classes("text-h6")
+        for heading, group in _solution_groups(solutions).items():
             with (
-                ui.expansion(
-                    f"Solutions with {k} Order{'s' if k > 1 else ''}",
-                    icon="shopping_bag",
-                )
+                ui.expansion(heading, icon="shopping_bag")
                 .classes("w-full bg-grey-200")
                 .props("default-opened")
             ):
-                # If k=1, show a simple table
-                if k == 1:
-                    render_single_order_table(grouped[k], product_names)
+                if group[0].order_count == 1:
+                    render_single_order_table(group, product_names)
                 else:
-                    # For k > 1, show detailed cards
-                    render_multi_order_cards(grouped[k], product_names)
+                    render_multi_order_cards(group, product_names)
 
 
-def render_single_order_table(solutions: List[Solution], product_names: dict):
+def render_single_order_table(
+    solutions: List[Solution], product_names: dict[int, str]
+) -> None:
     columns = [
         {"name": "pharmacy", "label": "Pharmacy", "field": "pharmacy", "align": "left"},
         {
@@ -222,7 +230,9 @@ def render_single_order_table(solutions: List[Solution], product_names: dict):
         },
         {
             "name": "total",
-            "label": "Total",
+            "label": "Total"
+            if solutions[0].is_verified
+            else "Limite inferiore / risparmio",
             "field": "total",
             "align": "right",
             "sortable": True,
@@ -233,17 +243,18 @@ def render_single_order_table(solutions: List[Solution], product_names: dict):
     rows = []
     for sol in solutions:
         order = sol.orders[0]
-        threshold = order.pharmacy.free_shipping_threshold
-        t_str = f"Free > €{threshold:.2f}" if threshold is not None else "No free ship"
-
         rows.append(
             {
                 "pharmacy": order.pharmacy.name,
                 "items_cost": f"€ {order.items_cost:.2f}",
-                "shipping": f"€ {order.shipping_cost:.2f}",
-                "total": sol.total_cost,  # Keep as number for sorting? Or format string.
-                "total_fmt": f"€ {sol.total_cost:.2f}",  # for display
-                "details": f"Base: €{order.pharmacy.base_shipping_cost:.2f}, {t_str}",
+                "shipping": shipping_text(
+                    order.shipping_cost, order.pharmacy.shipping_conflict
+                ),
+                "total": sol.total_cost,
+                "total_fmt": order_total_text(order)
+                if sol.is_verified
+                else solution_total_text(sol),
+                "details": shipping_policy_text(order.pharmacy),
             }
         )
 
@@ -259,14 +270,14 @@ def render_single_order_table(solutions: List[Solution], product_names: dict):
     )
 
 
-def render_multi_order_cards(solutions: List[Solution], product_names: dict):
+def render_multi_order_cards(
+    solutions: List[Solution], product_names: dict[int, str]
+) -> None:
     for idx, sol in enumerate(solutions, 1):
         with ui.card().classes("w-full q-mb-sm"):
             with ui.row().classes("w-full items-center justify-between bg-blue-50 p-2"):
                 ui.label(f"Option {idx}").classes("text-bold")
-                ui.label(f"Total: € {sol.total_cost:.2f}").classes(
-                    "text-h6 text-primary"
-                )
+                ui.label(solution_total_text(sol)).classes("text-h6 text-primary")
 
             # Show breakdown per pharmacy
             with ui.row().classes("w-full q-pa-sm"):
@@ -276,12 +287,11 @@ def render_multi_order_cards(solutions: List[Solution], product_names: dict):
 
                         # Costs
                         ui.label(f"Items: € {order.items_cost:.2f}").classes("text-sm")
-                        ui.label(f"Shipping: € {order.shipping_cost:.2f}").classes(
-                            "text-sm"
+                        shipping = shipping_text(
+                            order.shipping_cost, order.pharmacy.shipping_conflict
                         )
-                        ui.label(f"Subtotal: € {order.total_cost:.2f}").classes(
-                            "text-bold"
-                        )
+                        ui.label(f"Shipping: {shipping}").classes("text-sm")
+                        ui.label(order_total_text(order)).classes("text-bold")
 
                         ui.separator().classes("my-2")
 
