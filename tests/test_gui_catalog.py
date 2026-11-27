@@ -1,14 +1,17 @@
-from unittest.mock import patch, MagicMock, call
+from unittest.mock import patch, MagicMock
 from pharmabot.gui.pages import catalog
 from pharmabot.models import ProductCatalog
 
-def test_catalog_render():
-    """Test that catalog page renders correctly."""
-    with patch("nicegui.ui.label") as mock_label, \
-         patch("nicegui.ui.button") as mock_button, \
-         patch("nicegui.ui.table") as mock_table, \
-         patch("pharmabot.gui.pages.catalog.refresh_table") as mock_refresh:
 
+def test_catalog_render() -> None:
+    """Test that catalog page renders correctly."""
+    with (
+        patch.object(catalog.database, "is_connected", return_value=True),
+        patch("nicegui.ui.label") as mock_label,
+        patch("nicegui.ui.button") as mock_button,
+        patch("nicegui.ui.table") as mock_table,
+        patch("pharmabot.gui.pages.catalog.refresh_table") as mock_refresh,
+    ):
         # Setup mocks
         # add_btn = ui.button().classes()
         mock_add_btn = mock_button.return_value.classes.return_value
@@ -24,7 +27,7 @@ def test_catalog_render():
         # Note: on('click', ...) is called on the object returned by .classes()
         assert mock_add_btn.on.call_count == 1
         call_args = mock_add_btn.on.call_args
-        assert call_args[0][0] == 'click'
+        assert call_args[0][0] == "click"
 
         # table is ui.table().classes()
         mock_table_instance = mock_table.return_value.classes.return_value
@@ -35,6 +38,7 @@ def test_catalog_render():
         assert mock_table_instance.on.call_count >= 2
 
         mock_refresh.assert_called_once_with(mock_table_instance)
+
 
 def test_refresh_table():
     """Test table refresh fetches data and updates table."""
@@ -72,7 +76,6 @@ def test_open_add_dialog_save_success():
          patch("nicegui.ui.input") as mock_input, \
          patch("nicegui.ui.button") as mock_button, \
          patch("nicegui.ui.notify") as mock_notify, \
-         patch("pharmabot.database.get_session") as mock_get_session, \
          patch("pharmabot.services.catalog.add_product") as mock_add_product, \
          patch("pharmabot.gui.pages.catalog.refresh_table") as mock_refresh:
 
@@ -130,7 +133,6 @@ def test_open_edit_dialog_save_success():
          patch("nicegui.ui.input") as mock_input, \
          patch("nicegui.ui.button") as mock_button, \
          patch("nicegui.ui.notify") as mock_notify, \
-         patch("pharmabot.database.get_session") as mock_get_session, \
          patch("pharmabot.services.catalog.update_product") as mock_update_product, \
          patch("pharmabot.gui.pages.catalog.refresh_table") as mock_refresh:
 
@@ -169,7 +171,6 @@ def test_open_delete_dialog_confirm_success():
          patch("nicegui.ui.label"), \
          patch("nicegui.ui.button") as mock_button, \
          patch("nicegui.ui.notify") as mock_notify, \
-         patch("pharmabot.database.get_session") as mock_get_session, \
          patch("pharmabot.services.catalog.remove_product") as mock_remove_product, \
          patch("pharmabot.gui.pages.catalog.refresh_table") as mock_refresh:
 
