@@ -4,6 +4,7 @@ from rich.table import Table
 from typing_extensions import Annotated
 
 from pharmabot import database
+from pharmabot.shop_links import linked_shop
 from pharmabot.shipping_display import (
     order_total_text,
     shipping_policy_text,
@@ -166,7 +167,11 @@ def optimize_basket(
                     details = shipping_policy_text(order.pharmacy)
 
                     table.add_row(
-                        order.pharmacy.name,
+                        linked_shop(
+                            order.pharmacy.name,
+                            order.pharmacy.website_url,
+                            order.pharmacy.profile_url,
+                        ),
                         items_cost,
                         actual_shipping,
                         total_cost,
@@ -197,7 +202,11 @@ def optimize_basket(
                         items_str = "\n".join(item_list)
 
                         t.add_row(
-                            order.pharmacy.name,
+                            linked_shop(
+                                order.pharmacy.name,
+                                order.pharmacy.website_url,
+                                order.pharmacy.profile_url,
+                            ),
                             items_str,
                             f"€ {order.items_cost:.2f}",
                             shipping_text(

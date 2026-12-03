@@ -8,6 +8,7 @@ from sqlmodel import Session, delete, select
 
 from pharmabot.models import BasketItem, Offer, Pharmacy, ProductCatalog
 from pharmabot.services.scraping import get_scraper_provider
+from pharmabot.shop_links import web_url
 
 console = Console()
 
@@ -161,6 +162,8 @@ def scrape_basket(
                 raw_threshold = scraped.get("free_shipping_over")
                 strict = bool(scraped.get("free_shipping_strict", False))
                 conflict = bool(scraped.get("shipping_conflict", False))
+                website_url = web_url(scraped.get("website_url"))
+                profile_url = web_url(scraped.get("profile_url"))
             else:
                 pharm_name = scraped.pharmacy_name
                 raw_price = scraped.price
@@ -168,6 +171,8 @@ def scrape_basket(
                 raw_threshold = scraped.free_shipping_over
                 strict = scraped.free_shipping_strict
                 conflict = scraped.shipping_conflict
+                website_url = web_url(scraped.website_url)
+                profile_url = web_url(scraped.profile_url)
 
             price = Decimal(str(raw_price))
             shipping_cost = _shipping_amount(raw_shipping, Decimal("999.99"))
@@ -184,6 +189,12 @@ def scrape_basket(
                 .where(Pharmacy.name == pharm_name)
                 .execution_options(populate_existing=True)
             ).one()
+            if profile_url and pharmacy.profile_url != profile_url:
+                if pharmacy.profile_url is not None:
+                    pharmacy.website_url = None
+                pharmacy.profile_url = profile_url
+            if website_url:
+                pharmacy.website_url = website_url
             has_evidence = (
                 shipping_cost is not None or threshold is not None or conflict
             )

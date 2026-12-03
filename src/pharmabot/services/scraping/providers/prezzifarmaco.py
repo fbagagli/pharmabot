@@ -1,17 +1,21 @@
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from threading import Event
 from typing import Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
 
 from pharmabot.exceptions import IncompleteOffersError, ScraperBlockedError
 from pharmabot.services.scraping.base import BaseScraperProvider, ScrapedOffer
+from pharmabot.shop_links import web_url
 
 logger = logging.getLogger(__name__)
+SHOP_PROFILE_PATH = re.compile(r"/scheda-negozio/[\w-]+-\d+/?")
 
 PACK_SIZE = re.compile(
     r"(?<!\w)(\d+(?:[.,]\d+)?)[ -]*(ml|mg|mcg|g|kg|compresse|capsule|bustine)\b",
@@ -84,6 +88,8 @@ class PrezziFarmacoProvider(BaseScraperProvider):
             follow_redirects=True,
             headers=self.headers,
         )
+        self._shop_websites: dict[str, str | None] = {}
+        self._shop_lookup_blocked = Event()
 
     def scrape(self, query: str) -> list[ScrapedOffer]:
         """Scrape offers from PrezziFarmaco for a MINSAN code or query string."""
@@ -207,7 +213,53 @@ class PrezziFarmacoProvider(BaseScraperProvider):
             raise IncompleteOffersError(
                 f"PrezziFarmaco returned {len(offers)} of {expected} advertised offers for {query!r}"
             )
+        self._load_shop_websites(offers)
         return offers
+
+    def _load_shop_websites(self, offers: list[ScrapedOffer]) -> None:
+        profiles = dict.fromkeys(
+            offer.profile_url for offer in offers if offer.profile_url
+        )
+        missing = [
+            profile for profile in profiles if profile not in self._shop_websites
+        ]
+        if missing and not self._shop_lookup_blocked.is_set():
+            # The same shop usually appears on multiple products. Reuse its link
+            # and limit concurrent profile requests to PrezziFarmaco.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self._shop_websites.update(
+                    zip(missing, pool.map(self._shop_website, missing))
+                )
+        for offer in offers:
+            if offer.profile_url:
+                offer.website_url = self._shop_websites.get(offer.profile_url)
+
+    def _shop_website(self, profile_url: str) -> str | None:
+        if self._shop_lookup_blocked.is_set():
+            return None
+        try:
+            response = self._client.get(profile_url, follow_redirects=False, timeout=3)
+        except httpx.RequestError as exc:
+            logger.debug(
+                "Could not load PrezziFarmaco shop profile %s: %s", profile_url, exc
+            )
+            return None
+        if response.status_code in (403, 429) or "captcha" in response.headers.get(
+            "Location", ""
+        ):
+            self._shop_lookup_blocked.set()
+            return None
+
+        website = None
+        if response.is_success:
+            soup = BeautifulSoup(response.text, "html.parser")
+            for paragraph in soup.find_all("p"):
+                if paragraph.get_text(" ", strip=True).lower().startswith("home page:"):
+                    link = paragraph.find("a", href=True)
+                    if link:
+                        website = web_url(link.get("href"))
+                    break
+        return website
 
     def _search_product_by_text(
         self, query: str
@@ -274,7 +326,9 @@ class PrezziFarmacoProvider(BaseScraperProvider):
                 continue
 
             # 1. Pharmacy Name
-            pharmacy_name = self._extract_pharmacy_name(card)
+            merchant_el = card.find("a", href=re.compile(r"/scheda-negozio/"))
+            pharmacy_name = self._extract_pharmacy_name(card, merchant_el)
+            profile_url = self._shop_profile_url(merchant_el)
 
             # 2. Price
             price = self._extract_price(card)
@@ -293,12 +347,31 @@ class PrezziFarmacoProvider(BaseScraperProvider):
                     free_shipping_over=free_shipping_over,
                     free_shipping_strict=strict,
                     shipping_conflict=conflict,
+                    profile_url=profile_url,
                 )
             )
 
         return offers
 
-    def _extract_pharmacy_name(self, card) -> str:
+    def _shop_profile_url(self, merchant: Tag | None) -> str | None:
+        if merchant is None:
+            return None
+        href = merchant.get("href")
+        if not isinstance(href, str):
+            return None
+        try:
+            url = urlsplit(urljoin(self.base_url, href))
+        except ValueError:
+            return None
+        base = urlsplit(self.base_url)
+        if (url.scheme, url.netloc) == (
+            base.scheme,
+            base.netloc,
+        ) and SHOP_PROFILE_PATH.fullmatch(url.path):
+            return urljoin(self.base_url, url.path.rstrip("/"))
+        return None
+
+    def _extract_pharmacy_name(self, card: Tag, merchant_el: Tag | None) -> str:
         """Extract pharmacy name from card, falling back to 'Unknown'."""
         img = card.find("img", src=re.compile(r"ajax/logo-negozio", re.I))
         if not img:
@@ -309,7 +382,6 @@ class PrezziFarmacoProvider(BaseScraperProvider):
             if alt_text:
                 return alt_text
 
-        merchant_el = card.find("a", href=re.compile(r"/scheda-negozio/"))
         if merchant_el:
             m_img = merchant_el.find("img")
             if m_img and m_img.get("alt") and m_img["alt"].strip():

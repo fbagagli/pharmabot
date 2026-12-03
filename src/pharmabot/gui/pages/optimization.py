@@ -3,6 +3,8 @@ from typing import List
 
 from nicegui import run, ui
 from pharmabot import database
+from pharmabot.gui.shop_links import add_shop_link_slot
+from pharmabot.shop_links import shop_url
 from pharmabot.services import basket as basket_service
 from pharmabot.services.price_optimizer import Solution
 from pharmabot.shipping_display import (
@@ -26,6 +28,9 @@ def format_solution_text(solutions: List[Solution]) -> str:
             output.append(f"Option {idx} ({solution_total_text(sol)})")
             for order in sol.orders:
                 output.append(f"  Pharmacy: {order.pharmacy.name}")
+                url = shop_url(order.pharmacy.website_url, order.pharmacy.profile_url)
+                if url:
+                    output.append(f"  Sito: {url}")
                 output.append(f"  Items Cost: € {order.items_cost:.2f}")
                 shipping = shipping_text(
                     order.shipping_cost, order.pharmacy.shipping_conflict
@@ -246,6 +251,9 @@ def render_single_order_table(
         rows.append(
             {
                 "pharmacy": order.pharmacy.name,
+                "shop_url": shop_url(
+                    order.pharmacy.website_url, order.pharmacy.profile_url
+                ),
                 "items_cost": f"€ {order.items_cost:.2f}",
                 "shipping": shipping_text(
                     order.shipping_cost, order.pharmacy.shipping_conflict
@@ -260,6 +268,7 @@ def render_single_order_table(
 
     # Custom slot for Total to show formatted value
     table = ui.table(columns=columns, rows=rows, pagination=10).classes("w-full")
+    add_shop_link_slot(table)
     table.add_slot(
         "body-cell-total",
         r"""
@@ -283,7 +292,15 @@ def render_multi_order_cards(
             with ui.row().classes("w-full q-pa-sm"):
                 for order in sol.orders:
                     with ui.column().classes("col p-2 border rounded m-1"):
-                        ui.label(order.pharmacy.name).classes("text-bold text-lg")
+                        url = shop_url(
+                            order.pharmacy.website_url, order.pharmacy.profile_url
+                        )
+                        if url:
+                            ui.link(order.pharmacy.name, url, new_tab=True).classes(
+                                "text-bold text-lg"
+                            )
+                        else:
+                            ui.label(order.pharmacy.name).classes("text-bold text-lg")
 
                         # Costs
                         ui.label(f"Items: € {order.items_cost:.2f}").classes("text-sm")

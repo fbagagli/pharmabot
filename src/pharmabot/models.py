@@ -21,6 +21,8 @@ class ProductCatalog(SQLModel, table=True):
 class Pharmacy(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(unique=True)
+    website_url: Optional[str] = None
+    profile_url: Optional[str] = None
     base_shipping_cost: Optional[Decimal] = Field(
         default=None, max_digits=5, decimal_places=2
     )

@@ -2,6 +2,8 @@ from nicegui import run, ui
 from rich.console import Console
 
 from pharmabot import database
+from pharmabot.gui.shop_links import add_shop_link_slot
+from pharmabot.shop_links import shop_url
 from pharmabot.shipping_display import shipping_text, threshold_text
 from pharmabot.services import scraper as scraper_service
 
@@ -65,7 +67,7 @@ def render():
                                 ui.label(f"Results for '{query}':").classes(
                                     "text-lg font-bold mt-4"
                                 )
-                                ui.table(
+                                table = ui.table(
                                     columns=[
                                         {
                                             "name": "pharmacy",
@@ -91,6 +93,10 @@ def render():
                                     rows=[
                                         {
                                             "pharmacy": offer["pharmacy"],
+                                            "shop_url": shop_url(
+                                                offer.get("website_url"),
+                                                offer.get("profile_url"),
+                                            ),
                                             "price": f"{offer['price']:.2f} €",
                                             "shipping_price": shipping_text(
                                                 offer.get("shipping_price"),
@@ -105,6 +111,7 @@ def render():
                                         for offer in offers
                                     ],
                                 ).classes("w-full")
+                                add_shop_link_slot(table)
                         else:
                             ui.notify("No offers found.", type="warning")
                             results_container.clear()
@@ -211,6 +218,9 @@ def render():
                         {
                             "product": offer.product.name,
                             "pharmacy": offer.pharmacy.name,
+                            "shop_url": shop_url(
+                                offer.pharmacy.website_url, offer.pharmacy.profile_url
+                            ),
                             "price": f"{offer.price:.2f} €",
                             "shipping": shipping_text(
                                 offer.pharmacy.base_shipping_cost,
@@ -224,7 +234,7 @@ def render():
                         }
                     )
 
-                ui.table(
+                table = ui.table(
                     columns=[
                         {
                             "name": "product",
@@ -259,6 +269,7 @@ def render():
                     rows=rows,
                     pagination=10,
                 ).classes("w-full")
+                add_shop_link_slot(table)
 
     def show_pharmacies_view():
         content.clear()
@@ -279,6 +290,7 @@ def render():
                         {
                             "id": p.id,
                             "name": p.name,
+                            "shop_url": shop_url(p.website_url, p.profile_url),
                             "base_shipping": shipping_text(
                                 p.base_shipping_cost,
                                 p.shipping_conflict,
@@ -288,7 +300,7 @@ def render():
                         }
                     )
 
-                ui.table(
+                table = ui.table(
                     columns=[
                         {"name": "id", "label": "ID", "field": "id", "sortable": True},
                         {
@@ -313,6 +325,7 @@ def render():
                     rows=rows,
                     pagination=10,
                 ).classes("w-full")
+                add_shop_link_slot(table, "name")
 
     # Initialize Main View
     show_main_view()

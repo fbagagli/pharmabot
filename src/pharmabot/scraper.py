@@ -5,6 +5,7 @@ import typer
 from typing_extensions import Annotated
 
 from pharmabot import database
+from pharmabot.shop_links import linked_shop
 from pharmabot.shipping_display import shipping_text, threshold_text
 from pharmabot.services import scraper as scraper_service
 
@@ -41,7 +42,9 @@ def scrape_product(
         )
         table.add_row(
             str(idx),
-            offer["pharmacy"],
+            linked_shop(
+                offer["pharmacy"], offer.get("website_url"), offer.get("profile_url")
+            ),
             f"{offer['price']:.2f} €",
             shipping_text(
                 offer.get("shipping_price"),
@@ -148,7 +151,11 @@ def list_offers(
             )
             table.add_row(
                 offer.product.name,
-                offer.pharmacy.name,
+                linked_shop(
+                    offer.pharmacy.name,
+                    offer.pharmacy.website_url,
+                    offer.pharmacy.profile_url,
+                ),
                 f"{offer.price:.2f} €",
                 shipping_cost,
                 threshold_text(
@@ -194,7 +201,7 @@ def list_pharmacies(
 
             table.add_row(
                 str(pharmacy.id),
-                pharmacy.name,
+                linked_shop(pharmacy.name, pharmacy.website_url, pharmacy.profile_url),
                 base_shipping,
                 free_shipping,
             )

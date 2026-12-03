@@ -13,6 +13,8 @@ class ScrapedOffer:
     free_shipping_over: Optional[Decimal] = None
     shipping_conflict: bool = False
     free_shipping_strict: bool = False
+    website_url: Optional[str] = None
+    profile_url: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -22,6 +24,8 @@ class ScrapedOffer:
             "free_shipping_over": self.free_shipping_over,
             "free_shipping_strict": self.free_shipping_strict,
             "shipping_conflict": self.shipping_conflict,
+            "website_url": self.website_url,
+            "profile_url": self.profile_url,
         }
 
 

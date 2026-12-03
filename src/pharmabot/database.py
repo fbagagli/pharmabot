@@ -79,6 +79,18 @@ def _prepare_database(target: Engine) -> None:
                     # Serialize schema inspection and replacement across processes.
                     connection.exec_driver_sql("BEGIN IMMEDIATE")
                     _migrate_shipping(connection)
+                    columns = {
+                        row[1]
+                        for row in connection.exec_driver_sql(
+                            "PRAGMA table_info(pharmacy)"
+                        )
+                    }
+                    if columns:
+                        for column in ("website_url", "profile_url"):
+                            if column not in columns:
+                                connection.exec_driver_sql(
+                                    f"ALTER TABLE pharmacy ADD COLUMN {column} VARCHAR"
+                                )
                     SQLModel.metadata.create_all(connection)
                     connection.commit()
                 finally:

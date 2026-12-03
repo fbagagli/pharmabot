@@ -14,6 +14,7 @@ from pharmabot.services.price_optimizer import InventoryMatch, Order, Solution
 def solution() -> Solution:
     pharmacy = Pharmacy(
         name="PharmaA",
+        website_url="https://example.com",
         base_shipping_cost=Decimal("3.00"),
         free_shipping_threshold=Decimal("50.00"),
     )
@@ -69,7 +70,9 @@ def test_run_optimization_click(
     optimize.assert_called_once_with(session, limit="5,2", max_orders=2)
     save_button.enable.assert_called_once_with()
     ui.table.assert_called_once()
-    assert ui.table.call_args.kwargs["rows"][0]["pharmacy"] == "PharmaA"
+    row = ui.table.call_args.kwargs["rows"][0]
+    assert row["pharmacy"] == "PharmaA"
+    assert row["shop_url"] == "https://example.com"
 
     ui.button.call_args.kwargs["on_click"]()
     contents, filename = ui.download.call_args.args
@@ -93,6 +96,7 @@ def test_format_solution_text(solution: Solution) -> None:
     assert "--- Solutions with 1 Order ---" in text
     assert "Option 1 (Total: € 28.00)" in text
     assert "Pharmacy: PharmaA" in text
+    assert "Sito: https://example.com" in text
     assert "Items Cost: € 25.00" in text
     assert "Shipping: € 3.00" in text
     assert "Free shipping threshold: € 50.00" in text
