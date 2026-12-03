@@ -126,10 +126,13 @@ def render():
                     "icon=search"
                 )
 
+                refresh_offers = ui.checkbox("Refresh existing offers")
+
                 async def run_scrape_basket():
                     log.clear()
                     results_container.clear()
                     ui.notify("Starting basket scrape...", type="info")
+                    incremental = not refresh_offers.value
 
                     log_writer = NiceGUILogWriter(log)
                     temp_console = Console(file=log_writer, force_terminal=False)
@@ -140,7 +143,9 @@ def render():
 
                         def _scrape_task():
                             with database.get_session() as session:
-                                scraper_service.scrape_basket(session)
+                                scraper_service.scrape_basket(
+                                    session, incremental=incremental
+                                )
 
                         await run.io_bound(_scrape_task)
                         ui.notify("Basket scraping complete!", type="positive")
